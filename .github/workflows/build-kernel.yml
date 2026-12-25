@@ -1,0 +1,101 @@
+name: build-miro-kernel
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 350
+    env:
+      # The K80 snapshot's headers predate the upstream wifi/lx AWDL changes.
+      # The first boot does not need Wi-Fi; use NO_WIFI=1 for now.
+      NO_WIFI: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch miro snapshot at the verified public commit
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o snapshot.zip \
+            https://codeload.github.com/fangliyan473-svg/hackios-redmi-k80Pro-miro/zip/8bbfe39c66024675318ceac9502df96c8685d782
+          unzip -q snapshot.zip
+          mv hackios-redmi-k80Pro-miro-* snapshot
+          mkdir -p build
+          cp ci/config.json build/config.json
+
+      - name: Prepare upstream kernel and userland trees
+        run: |
+          set -euo pipefail
+          python3 snapshot/tools/prepare.py build/config.json
+          du -sh build/hackios-xnu-kernel build/hackios-xnu-userland
+
+      - name: Select newest Xcode
+        run: |
+          set -euo pipefail
+          XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          echo "using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          brew install make unifdef
+          mkdir -p "$HOME/bin"
+          printf '#!/bin/sh\necho "$(sysctl -n hw.ncpu)"\n' > "$HOME/bin/nproc"
+          chmod +x "$HOME/bin/nproc"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "/usr/local/opt/make/libexec/gnubin" >> "$GITHUB_PATH"
+          which gmake make unifdef || true
+          gmake --version | head -1
+
+      - name: deps stage1
+        working-directory: build/hackios-xnu-kernel
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          bash xnu26/deps-macos.sh --stage1 2>&1 | tee logs/01-deps-stage1.log
+
+      - name: export headers
+        working-directory: build/hackios-xnu-kernel
+        run: |
+          set -o pipefail
+          bash xnu26/build-macos.sh exporthdrs installhdrs 2>&1 | tee logs/02-exporthdrs.log
+
+      - name: deps stage2
+        working-directory: build/hackios-xnu-kernel
+        run: |
+          set -o pipefail
+          bash xnu26/deps-macos.sh --stage2 2>&1 | tee logs/03-deps-stage2.log
+
+      - name: build kernel (no wifi)
+        working-directory: build/hackios-xnu-kernel
+        timeout-minutes: 300
+        run: |
+          set -o pipefail
+          bash xnu26/build-macos.sh 2>&1 | tee logs/04-build.log
+
+      - name: Collect outputs
+        if: always()
+        working-directory: build/hackios-xnu-kernel
+        run: |
+          ls -la xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/ 2>/dev/null | head -60 || true
+          shasum -a 256 xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.* 2>/dev/null || true
+
+      - name: Upload kernel artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: miro-kernel-artifacts-${{ github.run_id }}
+          path: |
+            build/hackios-xnu-kernel/xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.*
+            build/hackios-xnu-kernel/xnu-src/xnu-12377.121.6/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/kernel*
+            build/hackios-xnu-kernel/logs/*.log
+            build/hackios-xnu-kernel/**/logs/*.log
+          if-no-files-found: warn
+          retention-days: 30
