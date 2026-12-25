@@ -1,0 +1,28 @@
+name: probe-runners
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ubuntu-ok; uname -a
+
+  macos_15:
+    runs-on: macos-15
+    steps:
+      - run: echo macos15-ok; sw_vers; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version || true
+
+  macos_latest:
+    runs-on: macos-latest
+    steps:
+      - run: echo macoslatest-ok; sw_vers; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version || true
+
+  macos_26:
+    runs-on: macos-26
+    steps:
+      - run: echo macos26-ok; sw_vers; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version || true
